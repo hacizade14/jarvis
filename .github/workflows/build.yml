@@ -1,0 +1,252 @@
+name: Jarvis APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Layiheni yarat
+        run: |
+          mkdir -p app/src/main/java/az/jarvis/app
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = 'Jarvis'
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'az.jarvis.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'az.jarvis.app'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE"/>
+                  </intent>
+              </queries>
+              <application android:label="Jarvis" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/az/jarvis/app/MainActivity.java <<'EOF'
+          package az.jarvis.app;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.ResolveInfo;
+          import android.hardware.camera2.*;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.AlarmClock;
+          import android.speech.RecognizerIntent;
+          import android.speech.tts.TextToSpeech;
+          import android.view.Gravity;
+          import android.widget.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          import java.util.regex.*;
+
+          public class MainActivity extends Activity {
+              private final Locale az = new Locale("az", "AZ");
+              private TextToSpeech tts;
+              private TextView log;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setGravity(Gravity.CENTER);
+                  root.setPadding(48, 48, 48, 48);
+
+                  log = new TextView(this);
+                  log.setText("Salam, mən Jarvisəm.");
+                  log.setTextSize(22);
+                  log.setGravity(Gravity.CENTER);
+                  log.setPadding(0, 0, 0, 64);
+
+                  Button mic = new Button(this);
+                  mic.setText("🎤 Danış");
+                  mic.setTextSize(24);
+                  mic.setOnClickListener(v -> listen());
+
+                  EditText input = new EditText(this);
+                  input.setHint("və ya əmri yaz");
+                  Button send = new Button(this);
+                  send.setText("Göndər");
+                  send.setOnClickListener(v -> {
+                      String t = input.getText().toString();
+                      input.setText("");
+                      handle(t);
+                  });
+
+                  root.addView(log);
+                  root.addView(mic);
+                  root.addView(input);
+                  root.addView(send);
+                  setContentView(root);
+
+                  tts = new TextToSpeech(this, status -> {
+                      if (status == TextToSpeech.SUCCESS
+                              && tts.setLanguage(az) < TextToSpeech.LANG_AVAILABLE) {
+                          tts.setLanguage(new Locale("tr", "TR"));
+                      }
+                  });
+              }
+
+              private void listen() {
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "az-AZ");
+                  try {
+                      startActivityForResult(i, 1);
+                  } catch (ActivityNotFoundException e) {
+                      say("Telefonda səs tanıma tapılmadı.");
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == 1 && res == RESULT_OK && data != null) {
+                      ArrayList<String> r =
+                              data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                      if (r != null && !r.isEmpty()) handle(r.get(0));
+                  }
+              }
+
+              private void say(String s) {
+                  log.setText(s);
+                  tts.speak(s, TextToSpeech.QUEUE_FLUSH, null, "j");
+              }
+
+              private void handle(String raw) {
+                  String c = raw.toLowerCase(az).trim();
+                  if (c.isEmpty()) return;
+                  try {
+                      if (c.contains("fənər")) {
+                          torch(!(c.contains("söndür") || c.contains("bağla")));
+                      } else if (c.contains("zəngli") || c.contains("oyat")) {
+                          alarm(c);
+                      } else if (c.contains("zəng")) {
+                          String num = c.replaceAll("[^0-9+*#]", "");
+                          startActivity(new Intent(Intent.ACTION_DIAL,
+                                  Uri.parse("tel:" + Uri.encode(num))));
+                          say("Zəng ekranını açıram.");
+                      } else if (c.contains("saat") && (c.contains("neçə") || c.equals("saat"))) {
+                          say("Saat " + new SimpleDateFormat("HH:mm", az).format(new Date()));
+                      } else if (c.contains("tarix") || c.contains("bu gün ayın")) {
+                          say(new SimpleDateFormat("d MMMM yyyy", az).format(new Date()));
+                      } else if (c.endsWith(" aç")) {
+                          openApp(c.substring(0, c.length() - 3).trim());
+                      } else {
+                          search(raw);
+                      }
+                  } catch (Exception e) {
+                      say("Bunu edə bilmədim.");
+                  }
+              }
+
+              private void torch(boolean on) throws CameraAccessException {
+                  CameraManager m = (CameraManager) getSystemService(CAMERA_SERVICE);
+                  for (String id : m.getCameraIdList()) {
+                      Boolean flash = m.getCameraCharacteristics(id)
+                              .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                      if (flash != null && flash) {
+                          m.setTorchMode(id, on);
+                          say(on ? "Fənər yandı." : "Fənər söndü.");
+                          return;
+                      }
+                  }
+                  say("Fənər tapılmadı.");
+              }
+
+              private void alarm(String c) {
+                  Matcher m = Pattern.compile("(\\d{1,2})(?:[:. ](\\d{2}))?").matcher(c);
+                  if (m.find()) {
+                      int h = Integer.parseInt(m.group(1));
+                      int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+                      if (h < 24 && min < 60) {
+                          startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
+                                  .putExtra(AlarmClock.EXTRA_HOUR, h)
+                                  .putExtra(AlarmClock.EXTRA_MINUTES, min));
+                          say(String.format(az, "Zəngli saat %02d:%02d", h, min));
+                          return;
+                      }
+                  }
+                  say("Saatı rəqəmlə de, məsələn: zəngli saat 7:30.");
+              }
+
+              private void openApp(String name) {
+                  name = name.replaceAll("[-'’](u|ü|ı|i|nu|nü|nı|ni|yu|yü|yı|yi)$", "");
+                  Intent main = new Intent(Intent.ACTION_MAIN)
+                          .addCategory(Intent.CATEGORY_LAUNCHER);
+                  for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
+                      String label = r.loadLabel(getPackageManager()).toString().toLowerCase(az);
+                      if (label.replace("i̇", "i").replace("ı", "i")
+                              .contains(name.replace("i̇", "i").replace("ı", "i"))) {
+                          Intent open = getPackageManager()
+                                  .getLaunchIntentForPackage(r.activityInfo.packageName);
+                          if (open != null) {
+                              say("Açıram.");
+                              startActivity(open);
+                              return;
+                          }
+                      }
+                  }
+                  say("Belə tətbiq tapmadım.");
+              }
+
+              private void search(String q) {
+                  say("Google-da axtarıram.");
+                  startActivity(new Intent(Intent.ACTION_VIEW,
+                          Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))));
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (tts != null) tts.shutdown();
+                  super.onDestroy();
+              }
+          }
+          EOF
+      - name: APK yig
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
